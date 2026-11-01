@@ -1,6 +1,6 @@
 {
   "name": "ens-budget",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Budget-first ENS v2 renewals: turn a stablecoin budget into the longest renewal it buys, then renew.",
   "license": "MIT",
   "author": "Namepass LLC <steve@namepass.com>",
