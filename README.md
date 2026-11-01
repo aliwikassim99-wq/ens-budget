@@ -51,10 +51,10 @@ const quote = await quoteRenewal(client, {
 quote.duration  // 143345079n seconds, about 4 years 6 months
 quote.amount    // 25000000n, the exact cost
 quote.tier      // { duration: 94608000n, discountBps: 3125 }      3-year rate, 31.25% off
-quote.nextTier  // { duration: 189216000n, extraAmount: 2000071n, … }  6 years for $2.00 more
+quote.nextTier  // { duration: 189216000n, extraAmount: 2000071n, … }  6 years for $2.01 more
 ```
 
-To renew, pass a wallet client:
+To renew, pass a viem wallet client with an `account` (using wagmi? see [Renew with wagmi](#recipes)):
 
 ```ts
 import { renewWithBudget } from 'ens-budget'
@@ -68,13 +68,17 @@ const { hash, quote } = await renewWithBudget(walletClient, {
 
 ## How it works
 
-ENS v2 prices renewals in USD per second, by label length, and discounts the whole term once it passes 2, 3 or 6 years. Because the discount applies to every second of the term, price is not monotonic in duration:
+ENS v2 prices renewals in USD per second, by label length, and discounts the whole term once it reaches 2, 3 or 6 years. Because the discount applies to every second of the term, a term just short of a tier can cost more than the tier itself:
 
 | `namepass.eth` | Price |
 | --- | --- |
-| 1 year | $8.00 |
-| 5 years | $27.50 |
-| 6 years | **$27.00** |
+| 1 year | $8.01 |
+| 1 year 364 days | $15.98 |
+| **2 years** | **$14.01** |
+| 5 years 364 days | $32.99 |
+| **6 years** | **$27.01** |
+
+Prices are rounded up to the cent. ENS charges exact token units, a fraction of a cent above the round figure (6 years is 27.000071 USDC), so $27.00 buys about 4 years 11 months and $27.01 buys 6 years.
 
 Dividing a budget by an annual rate gets this wrong. `quoteRenewal` instead:
 
@@ -88,6 +92,64 @@ Dividing a budget by an annual rate gets this wrong. `quoteRenewal` instead:
 Renewals are paid in an ERC-20 token, so the renewer needs an allowance. `renewWithBudget` checks the current allowance and, only if it is short, approves **exactly** `quote.amount` and waits for confirmation before renewing. It never approves an unlimited amount or the full budget, so a price change between quote and send makes the renewal revert instead of overspending.
 
 ## Recipes
+
+<details>
+<summary><b>Warn when a chosen date costs more than a longer term</b></summary>
+
+Apps with a "renew until" date picker can catch terms that fall just short of a tier:
+
+```ts
+import { getPricing, priceOf, solve } from 'ens-budget'
+
+const pricing = await getPricing(client, { token })  // once
+
+const cost = priceOf(pricing, { label, duration })    // the term the user picked
+const best = solve(pricing, { label, budget: cost })
+
+if (best.tier && best.tier.duration > duration) {
+  // e.g. "6 years costs $27.01, less than the $32.99 you selected"
+  const tierCost = priceOf(pricing, { label, duration: best.tier.duration })
+}
+```
+
+`priceOf` and `solve` run locally, so this can run on every date change.
+
+</details>
+
+<details>
+<summary><b>Offer a top-up to the next tier</b></summary>
+
+When a budget lands just short of a tier, `quote.nextTier` says how much more reaches it:
+
+```ts
+const { nextTier } = await quoteRenewal(client, { label, budget: 26_000000n, token })
+// nextTier.extraAmount   1000071n, about $1.01
+// nextTier.extraDuration about 15 more months
+```
+
+</details>
+
+<details>
+<summary><b>Renew with wagmi</b></summary>
+
+`renewWithBudget` needs a viem wallet client with an `account`. With wagmi it is simpler to quote with the public client, build the calls with `prepareRenewal`, and send them through wagmi:
+
+```ts
+import { useAccount, usePublicClient, useSendCalls } from 'wagmi'
+import { prepareRenewal, quoteRenewal } from 'ens-budget'
+
+const client = usePublicClient()
+const { address } = useAccount()
+const { sendCallsAsync } = useSendCalls()
+
+const quote = await quoteRenewal(client, { label, budget, token })
+const calls = await prepareRenewal(client, quote, { account: address })
+await sendCallsAsync({ calls })
+```
+
+For wallets without EIP-5792, send the calls in order with `useSendTransaction`, and wait for the `approve` receipt before sending `renew`.
+
+</details>
 
 <details>
 <summary><b>Batch approve and renew into one prompt (EIP-5792)</b></summary>
@@ -161,7 +223,7 @@ Length is counted in Unicode code points of the label you pass, as ENS counts it
 | Function | Returns |
 | --- | --- |
 | `quoteRenewal(client, { label, budget, token, renewers? })` | `Quote`: the longest renewal for the budget, confirmed with ENS. |
-| `renewWithBudget(walletClient, { label, budget, token, referrer?, renewers? })` | `{ hash, quote }` after approving if needed and renewing. |
+| `renewWithBudget(walletClient, { label, budget, token, referrer?, renewers? })` | `{ hash, quote }` after approving if needed and renewing. Needs a wallet client with an `account`. |
 | `prepareRenewal(client, quote, { account, referrer? })` | `Call[]`: `[approve?, renew]` as `{ to, data }`. |
 | `getPricing(client, { token, renewer?, renewers? })` | `Pricing`: oracle rates, discount tiers and token ratio. |
 | `getRenewer(client, { label, renewers? })` | The renewer address for a label, or `null`. |
